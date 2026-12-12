@@ -178,6 +178,9 @@ r.HandleFunc("/search", handler).Queries("q", "{query}", "page", "{page:[0-9]+}"
 // Scheme
 r.HandleFunc("/secure", handler).Schemes("https")
 
+// Peer address (IPs or CIDRs, matched against r.RemoteAddr)
+r.HandleFunc("/metrics", handler).SourceIP(muxhandlers.DefaultTrustedProxies)
+
 // Custom matcher
 r.HandleFunc("/custom", handler).MatcherFunc(func(r *http.Request, rm *mux.RouteMatch) bool {
     return r.Header.Get("X-Custom") != ""

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -372,6 +373,34 @@ func (r *Route) Schemes(schemes ...string) *Route {
 		r.buildScheme = schemes[0]
 	}
 	return r.addMatcher(schemeMatcher(schemes))
+}
+
+// SourceIP adds a matcher on the peer address in r.RemoteAddr. Entries are IP
+// addresses or CIDR ranges. Matching happens before route middleware runs, so
+// ProxyHeaders registered via Use does not affect it. An empty list matches
+// nothing.
+func (r *Route) SourceIP(entries []string) *Route {
+	if r.err != nil {
+		return r
+	}
+	prefixes := make(sourceIPMatcher, 0, len(entries))
+	for _, entry := range entries {
+		var prefix netip.Prefix
+		var err error
+		if strings.Contains(entry, "/") {
+			prefix, err = netip.ParsePrefix(entry)
+		} else {
+			var addr netip.Addr
+			addr, err = netip.ParseAddr(entry)
+			prefix = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		if err != nil {
+			r.err = fmt.Errorf("mux: invalid source IP %q: %w", entry, err)
+			return r
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return r.addMatcher(prefixes)
 }
 
 // BuildOnly sets the route to be used only for URL building,
@@ -854,4 +883,26 @@ func (m schemeMatcher) Match(r *http.Request, _ *RouteMatch) bool {
 		}
 	}
 	return matchInArray([]string(m), scheme)
+}
+
+type sourceIPMatcher []netip.Prefix
+
+func (m sourceIPMatcher) Match(r *http.Request, _ *RouteMatch) bool {
+	var addr netip.Addr
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		addr = ap.Addr()
+	} else if a, err := netip.ParseAddr(r.RemoteAddr); err == nil {
+		addr = a
+	} else {
+		return false
+	}
+	// IPv4 clients on a dual-stack listener arrive as ::ffff:a.b.c.d, which
+	// an IPv4 prefix would not contain.
+	addr = addr.Unmap()
+	for _, prefix := range m {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }

@@ -1263,6 +1263,83 @@ func TestRouteSchemeMatcher(t *testing.T) {
 	}
 }
 
+func TestRouteSourceIP(t *testing.T) {
+	allowed := []string{"10.0.0.0/8", "192.0.2.7", "fc00::/7"}
+
+	tests := []struct {
+		name       string
+		remoteAddr string
+		expected   bool
+	}{
+		{name: "ipv4 in cidr with port", remoteAddr: "10.1.2.3:1234", expected: true},
+		{name: "ipv4 exact address", remoteAddr: "192.0.2.7:80", expected: true},
+		{name: "bare ipv4 without port", remoteAddr: "10.9.9.9", expected: true},
+		{name: "ipv6 in cidr", remoteAddr: "[fd00::1]:443", expected: true},
+		{name: "ipv4-mapped ipv6 in ipv4 cidr", remoteAddr: "[::ffff:10.0.0.1]:80", expected: true},
+		{name: "ipv4 outside", remoteAddr: "203.0.113.1:1234", expected: false},
+		{name: "neighbour of exact address", remoteAddr: "192.0.2.8:80", expected: false},
+		{name: "ipv6 outside", remoteAddr: "[2001:db8::1]:443", expected: false},
+		{name: "unparseable remote addr", remoteAddr: "garbage", expected: false},
+		{name: "empty remote addr", remoteAddr: "", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := NewRouter()
+			router.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}).SourceIP(allowed)
+
+			req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+			req.RemoteAddr = tt.remoteAddr
+			assert.Equal(t, tt.expected, router.Match(req, &RouteMatch{}))
+		})
+	}
+
+	t.Run("does not mutate caller slice", func(t *testing.T) {
+		in := []string{"10.0.0.0/8"}
+		NewRouter().NewRoute().SourceIP(in)
+		assert.Equal(t, []string{"10.0.0.0/8"}, in)
+	})
+
+	t.Run("empty list matches nothing", func(t *testing.T) {
+		route := NewRouter().NewRoute().SourceIP(nil)
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		require.NoError(t, route.GetError())
+		assert.False(t, route.Match(req, &RouteMatch{}))
+	})
+
+	t.Run("invalid entries set route error", func(t *testing.T) {
+		for _, entry := range []string{"not-an-ip", "10.0.0.0/33", "10.0.0.1/"} {
+			route := NewRouter().NewRoute().SourceIP([]string{entry})
+			assert.ErrorContains(t, route.GetError(), entry)
+		}
+	})
+}
+
+func BenchmarkRouteSourceIP(b *testing.B) {
+	route := NewRouter().NewRoute().SourceIP([]string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"})
+	m := route.matchers[0]
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "192.168.1.1:5555"
+
+	b.ReportAllocs()
+	for b.Loop() {
+		m.Match(req, nil)
+	}
+}
+
+func FuzzRouteSourceIP(f *testing.F) {
+	f.Add("10.0.0.0/8", "10.1.1.1:80")
+	f.Add("::1", "[::1]:443")
+	f.Fuzz(func(_ *testing.T, entry, remoteAddr string) {
+		route := NewRouter().NewRoute().SourceIP([]string{entry})
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = remoteAddr
+		route.Match(req, &RouteMatch{})
+	})
+}
+
 func TestRouteDuplicateMethods(t *testing.T) {
 	t.Run("second Methods call replaces first", func(t *testing.T) {
 		router := NewRouter()

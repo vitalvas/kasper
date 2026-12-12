@@ -95,6 +95,9 @@
 //	// Scheme matching
 //	r.HandleFunc("/secure", handler).Schemes("https")
 //
+//	// Peer address matching (IPs or CIDRs, matched against r.RemoteAddr)
+//	r.HandleFunc("/metrics", handler).SourceIP([]string{"10.0.0.0/8", "::1"})
+//
 //	// Custom matcher function
 //	r.HandleFunc("/custom", handler).MatcherFunc(func(r *http.Request, rm *mux.RouteMatch) bool {
 //	    return r.Header.Get("X-Custom") != ""
