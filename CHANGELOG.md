@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/vitalvas/kasper/compare/v1.1.0...v1.2.0) (2026-12-12)
+
+
+### Features
+
+* **mux:** add optional route params with OpenAPI path expansion ([f673dae](https://github.com/vitalvas/kasper/commit/f673dae8d6a35fe8c4479577e3f5ae09e33cfd71))
+* **mux:** add SourceIP route matcher and bump x/net ([2951a53](https://github.com/vitalvas/kasper/commit/2951a53b2e217b9e33a2e5eddd086bed604f3659))
+
 ## [1.1.0](https://github.com/vitalvas/kasper/compare/v1.0.0...v1.1.0) (2026-11-11)
 
 
