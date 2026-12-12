@@ -48,6 +48,12 @@
 //	vars := mux.Vars(r)
 //	category := vars["category"]
 //
+// A "?" after the name makes a trailing path segment optional; a missing
+// optional variable is absent from Vars and its pattern is not checked:
+//
+//	r.HandleFunc("/archive/{year?:int}/{month?:int}", handler)
+//	// matches /archive, /archive/2026 and /archive/2026/10
+//
 // # Pattern Macros
 //
 // Instead of writing full regex patterns, you can use named macros

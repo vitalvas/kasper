@@ -576,10 +576,8 @@ func (s *Spec) Build(r *mux.Router) *Document {
 			}
 		}
 
-		// Parse path variables and convert to OpenAPI path.
-		openAPIPath, pathParams := parsePath(pathTpl)
-
 		// Auto-generate header parameters from route header matchers.
+		var headerParams []*Parameter
 		if headers, err := route.GetHeaders(); err == nil {
 			for name, value := range headers {
 				p := &Parameter{
@@ -591,46 +589,56 @@ func (s *Spec) Build(r *mux.Router) *Document {
 				if value != "" {
 					p.Schema.Enum = []any{value}
 				}
-				pathParams = append(pathParams, p)
+				headerParams = append(headerParams, p)
 			}
-		}
-
-		// Get or create PathItem.
-		pathItem, ok := doc.Paths[openAPIPath]
-		if !ok {
-			pathItem = &PathItem{}
-			doc.Paths[openAPIPath] = pathItem
 		}
 
 		// Collect route-level schemes for auto-generating operation servers.
 		schemes, _ := route.GetSchemes()
 
-		// Build one operation per method. When a route registers multiple
-		// methods, each gets a distinct operationId to satisfy the OpenAPI
-		// uniqueness requirement.
-		//
-		// See: https://spec.openapis.org/oas/v3.1.0#operation-object (operationId)
-		baseID := route.GetName()
-		for _, method := range methods {
-			opID := baseID
-			if len(methods) > 1 && opID != "" {
-				opID = fmt.Sprintf("%s%s%s", opID, strings.ToUpper(method[:1]), strings.ToLower(method[1:]))
-			}
-			op := builder.buildOperation(gen, opID, pathParams)
+		for _, variant := range expandOptionalPath(pathTpl) {
+			// Parse path variables and convert to OpenAPI path.
+			openAPIPath, pathParams := parsePath(variant.template)
+			pathParams = append(pathParams, headerParams...)
 
-			// Auto-populate operation servers from route scheme constraints
-			// only when no servers are configured at any level (operation,
-			// path, or document). Operation-level servers in OpenAPI override
-			// path and document servers, so adding incomplete scheme-only
-			// URLs would discard configured base URLs.
-			if len(schemes) > 0 && len(builder.meta.servers) == 0 &&
-				len(s.pathServers[openAPIPath]) == 0 && len(s.servers) == 0 {
-				for _, scheme := range schemes {
-					op.Servers = append(op.Servers, Server{URL: fmt.Sprintf("%s://", scheme)})
+			// Get or create PathItem.
+			pathItem, ok := doc.Paths[openAPIPath]
+			if !ok {
+				pathItem = &PathItem{}
+				doc.Paths[openAPIPath] = pathItem
+			}
+
+			// Build one operation per method. When a route registers multiple
+			// methods, each gets a distinct operationId to satisfy the OpenAPI
+			// uniqueness requirement. Each optional-path variant appends its
+			// own suffix for the same reason, also to explicit operationIds.
+			//
+			// See: https://spec.openapis.org/oas/v3.1.0#operation-object (operationId)
+			baseID := route.GetName()
+			for _, method := range methods {
+				opID := baseID
+				if len(methods) > 1 && opID != "" {
+					opID = fmt.Sprintf("%s%s%s", opID, strings.ToUpper(method[:1]), strings.ToLower(method[1:]))
 				}
-			}
+				op := builder.buildOperation(gen, opID, pathParams)
+				if op.OperationID != "" {
+					op.OperationID = fmt.Sprintf("%s%s", op.OperationID, variant.idSuffix)
+				}
 
-			assignOperation(pathItem, method, op)
+				// Auto-populate operation servers from route scheme constraints
+				// only when no servers are configured at any level (operation,
+				// path, or document). Operation-level servers in OpenAPI override
+				// path and document servers, so adding incomplete scheme-only
+				// URLs would discard configured base URLs.
+				if len(schemes) > 0 && len(builder.meta.servers) == 0 &&
+					len(s.pathServers[openAPIPath]) == 0 && len(s.servers) == 0 {
+					for _, scheme := range schemes {
+						op.Servers = append(op.Servers, Server{URL: fmt.Sprintf("%s://", scheme)})
+					}
+				}
+
+				assignOperation(pathItem, method, op)
+			}
 		}
 
 		return nil
@@ -845,6 +853,54 @@ func assignOperation(pathItem *PathItem, method string, op *Operation) {
 //
 // See: https://spec.openapis.org/oas/v3.1.0#paths-object
 // See: https://spec.openapis.org/oas/v3.1.0#parameter-object
+// pathVariant is one concrete route template produced from a template with
+// optional variables, plus the operationId suffix that keeps it unique.
+type pathVariant struct {
+	template string
+	idSuffix string
+}
+
+// expandOptionalPath turns trailing optional variables ({name?}) into one
+// template per combination, because OpenAPI path parameters are always
+// required. mux guarantees optional variables are trailing whole segments.
+func expandOptionalPath(tpl string) []pathVariant {
+	locs := pathVarRegexp.FindAllStringSubmatchIndex(tpl, -1)
+	first := -1
+	for i, loc := range locs {
+		name, _, _ := strings.Cut(tpl[loc[2]:loc[3]], ":")
+		if strings.HasSuffix(name, "?") {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return []pathVariant{{template: tpl}}
+	}
+
+	current := strings.TrimSuffix(tpl[:locs[first][0]], "/")
+	root := current
+	if root == "" {
+		root = "/"
+	}
+	variants := []pathVariant{{template: root}}
+	var suffix strings.Builder
+	for _, loc := range locs[first:] {
+		name, pattern, hasPattern := strings.Cut(tpl[loc[2]:loc[3]], ":")
+		name = strings.TrimSuffix(name, "?")
+		if hasPattern {
+			current = fmt.Sprintf("%s/{%s:%s}", current, name, pattern)
+		} else {
+			current = fmt.Sprintf("%s/{%s}", current, name)
+		}
+		if name != "" {
+			suffix.WriteString(strings.ToUpper(name[:1]))
+			suffix.WriteString(name[1:])
+		}
+		variants = append(variants, pathVariant{template: current, idSuffix: suffix.String()})
+	}
+	return variants
+}
+
 func parsePath(tpl string) (string, []*Parameter) {
 	var params []*Parameter
 

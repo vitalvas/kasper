@@ -122,6 +122,21 @@ r.HandleFunc("/{id:(?:ab|cd)}", handler)     // OK: non-capturing group
 r.HandleFunc("/{id:([0-9]+)}", handler)      // Error: capturing group
 ```
 
+### Optional Parameters
+
+Add `?` after a variable name to make its path segment optional. A pattern or macro goes after the `?` and is checked only when the segment is present:
+
+```go
+r.HandleFunc("/archive/{year?:int}/{month?:int}", handler)
+// Matches: /archive, /archive/2026, /archive/2026/10
+
+// In handler: a missing parameter is absent from Vars.
+year := mux.Vars(r)["year"] // "" for /archive
+_, ok := mux.Vars(r)["year"] // false for /archive
+```
+
+Optional parameters must be trailing whole segments: once one is optional, only further `/{name?}` segments may follow. They are allowed only in path templates (`Path`, `HandleFunc`, subrouter paths), not in `Host`, `PathPrefix` or `Queries`. `/{page?}` matches `/` and `/about`.
+
 ## Pattern Macros
 
 Instead of writing full regex patterns, use named macros for common types:
@@ -616,6 +631,16 @@ Routes with host matchers can build full URLs:
 r.Host("{subdomain}.example.com").Path("/api/{resource}").Name("api")
 url, _ := r.Get("api").URL("subdomain", "docs", "resource", "users")
 // url == "http://docs.example.com/api/users"
+```
+
+Optional parameters can be left out; building stops at the first missing one, and setting a later one without an earlier one is an error:
+
+```go
+r.HandleFunc("/archive/{year?}/{month?}", handler).Name("archive")
+r.Get("archive").URL()                               // /archive
+r.Get("archive").URL("year", "2026")                 // /archive/2026
+r.Get("archive").URL("year", "2026", "month", "10")  // /archive/2026/10
+r.Get("archive").URL("month", "10")                  // error: "month" requires "year"
 ```
 
 Build host or path components individually:

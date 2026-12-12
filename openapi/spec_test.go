@@ -173,6 +173,107 @@ func TestParsePath(t *testing.T) {
 	}
 }
 
+func TestExpandOptionalPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected []pathVariant
+	}{
+		{name: "no optional", input: "/users/{id:uuid}", expected: []pathVariant{{template: "/users/{id:uuid}"}}},
+		{
+			name:  "two optional",
+			input: "/archive/{year?:int}/{month?}",
+			expected: []pathVariant{
+				{template: "/archive"},
+				{template: "/archive/{year:int}", idSuffix: "Year"},
+				{template: "/archive/{year:int}/{month}", idSuffix: "YearMonth"},
+			},
+		},
+		{
+			name:  "required before optional",
+			input: "/users/{id}/{tab?}",
+			expected: []pathVariant{
+				{template: "/users/{id}"},
+				{template: "/users/{id}/{tab}", idSuffix: "Tab"},
+			},
+		},
+		{
+			name:  "root optional",
+			input: "/{page?}",
+			expected: []pathVariant{
+				{template: "/"},
+				{template: "/{page}", idSuffix: "Page"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, expandOptionalPath(tt.input))
+		})
+	}
+}
+
+func BenchmarkExpandOptionalPath(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		expandOptionalPath("/archive/{year?:int}/{month?:int}")
+	}
+}
+
+func FuzzExpandOptionalPath(f *testing.F) {
+	f.Add("/archive/{year?:int}/{month?}")
+	f.Add("/{page?}")
+	f.Add("/users/{id}")
+	f.Fuzz(func(_ *testing.T, tpl string) {
+		expandOptionalPath(tpl)
+	})
+}
+
+func TestBuildOptionalPathParams(t *testing.T) {
+	r := mux.NewRouter()
+	r.HandleFunc("/archive/{year?:int}/{month?:int}", dummyHandler).
+		Methods(http.MethodGet, http.MethodHead).
+		Name("archiveShow")
+	r.HandleFunc("/pages/{slug?}", dummyHandler).Methods(http.MethodGet).Name("page")
+
+	spec := NewSpec(Info{Title: "Archive", Version: "1.0.0"})
+	spec.Op("archiveShow").Summary("Show archive")
+	spec.Op("page").OperationID("showPage")
+
+	doc := spec.Build(r)
+
+	expected := map[string]struct {
+		opID   string
+		params []string
+	}{
+		"/archive":                {opID: "archiveShowGet"},
+		"/archive/{year}":         {opID: "archiveShowGetYear", params: []string{"year"}},
+		"/archive/{year}/{month}": {opID: "archiveShowGetYearMonth", params: []string{"year", "month"}},
+	}
+	for path, want := range expected {
+		item := doc.Paths[path]
+		require.NotNil(t, item, path)
+		require.NotNil(t, item.Get, path)
+		require.NotNil(t, item.Head, path)
+		assert.Equal(t, want.opID, item.Get.OperationID, path)
+		assert.Equal(t, "Show archive", item.Get.Summary, path)
+		var names []string
+		for _, p := range item.Get.Parameters {
+			assert.True(t, p.Required, path)
+			assert.Equal(t, SchemaTypeInteger, p.Schema.Type, path)
+			names = append(names, p.Name)
+		}
+		assert.Equal(t, want.params, names, path)
+	}
+
+	require.Contains(t, doc.Paths, "/pages")
+	require.Contains(t, doc.Paths, "/pages/{slug}")
+	assert.Equal(t, "showPage", doc.Paths["/pages"].Get.OperationID)
+	assert.Equal(t, "showPageSlug", doc.Paths["/pages/{slug}"].Get.OperationID)
+	assert.NotContains(t, doc.Paths, "/archive/{year?}/{month?}")
+}
+
 func TestBuildVariantB(t *testing.T) {
 	t.Run("named routes with metadata", func(t *testing.T) {
 		r := mux.NewRouter()

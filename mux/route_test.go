@@ -125,6 +125,21 @@ func TestRouteMatchers(t *testing.T) {
 }
 
 func TestRouteURLBuilding(t *testing.T) {
+	t.Run("builds URL with optional variables", func(t *testing.T) {
+		route := NewRouter().Host("{sub}.example.com").Path("/archive/{year?}/{month?}")
+
+		u, err := route.URL("sub", "docs")
+		require.NoError(t, err)
+		assert.Equal(t, "http://docs.example.com/archive", u.String())
+
+		u, err = route.URLPath("year", "2026", "month", "10")
+		require.NoError(t, err)
+		assert.Equal(t, "/archive/2026/10", u.Path)
+
+		_, err = route.URLPath("month", "10")
+		assert.ErrorContains(t, err, `"month" requires "year"`)
+	})
+
 	t.Run("builds URL with path variables", func(t *testing.T) {
 		router := NewRouter()
 		route := router.HandleFunc("/users/{id}/posts/{pid}", func(_ http.ResponseWriter, _ *http.Request) {}).

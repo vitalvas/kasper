@@ -1,8 +1,10 @@
 package mux
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -263,6 +265,79 @@ func TestNewRouteRegexp(t *testing.T) {
 	})
 }
 
+func TestNewRouteRegexpOptional(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		strict   bool
+		path     string
+		vars     map[string]string
+	}{
+		{name: "both absent", template: "/archive/{year?}/{month?}", path: "/archive", vars: map[string]string{}},
+		{name: "first present", template: "/archive/{year?}/{month?}", path: "/archive/2026", vars: map[string]string{"year": "2026"}},
+		{name: "both present", template: "/archive/{year?}/{month?}", path: "/archive/2026/10", vars: map[string]string{"year": "2026", "month": "10"}},
+		{name: "empty segment", template: "/archive/{year?}/{month?}", path: "/archive/"},
+		{name: "too many segments", template: "/archive/{year?}/{month?}", path: "/archive/2026/10/1"},
+		{name: "required before optional", template: "/users/{id}/{tab?}", path: "/users/42", vars: map[string]string{"id": "42"}},
+		{name: "required missing", template: "/users/{id}/{tab?}", path: "/users"},
+		{name: "pattern accepts", template: "/archive/{year?:[0-9]+}", path: "/archive/2026", vars: map[string]string{"year": "2026"}},
+		{name: "pattern rejects", template: "/archive/{year?:[0-9]+}", path: "/archive/abc"},
+		{name: "pattern skipped when absent", template: "/archive/{year?:[0-9]+}", path: "/archive", vars: map[string]string{}},
+		{name: "macro accepts", template: "/archive/{year?:int}", path: "/archive/2026", vars: map[string]string{"year": "2026"}},
+		{name: "length macro skipped when absent", template: "/hosts/{name?:domain}", path: "/hosts", vars: map[string]string{}},
+		{name: "length macro rejects", template: "/hosts/{name?:domain}", path: fmt.Sprintf("/hosts/%s.com", strings.Repeat("a.", 130))},
+		{name: "root absent", template: "/{page?}", path: "/", vars: map[string]string{}},
+		{name: "root present", template: "/{page?}", path: "/about", vars: map[string]string{"page": "about"}},
+		{name: "root empty path", template: "/{page?}", path: ""},
+		{name: "strict slash absent", template: "/archive/{year?}", strict: true, path: "/archive/", vars: map[string]string{}},
+		{name: "strict slash present", template: "/archive/{year?}", strict: true, path: "/archive/2026/", vars: map[string]string{"year": "2026"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rr, err := newRouteRegexp(tt.template, regexpTypePath, routeRegexpOptions{strictSlash: tt.strict})
+			require.NoError(t, err)
+			assert.Equal(t, tt.template, rr.template)
+			assert.Equal(t, tt.vars != nil, rr.matchAndValidate(tt.path))
+			if tt.vars != nil {
+				assert.Equal(t, tt.vars, rr.getURLVars(tt.path))
+			}
+		})
+	}
+
+	t.Run("compiled pattern", func(t *testing.T) {
+		rr, err := newRouteRegexp("/archive/{year?}/{month?}", regexpTypePath, routeRegexpOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, "^/archive(?:/([^/]+)(?:/([^/]+))?)?$", rr.regexp.String())
+		assert.Equal(t, []string{"year", "month"}, rr.varsN)
+	})
+
+	errTests := []struct {
+		name     string
+		template string
+		typ      regexpType
+		errMsg   string
+	}{
+		{name: "required after optional", template: "/{a?}/{b}", typ: regexpTypePath, errMsg: "must be trailing"},
+		{name: "literal after optional", template: "/{a?}/edit", typ: regexpTypePath, errMsg: "must be trailing"},
+		{name: "suffix after optional", template: "/{a?}.json", typ: regexpTypePath, errMsg: "must be trailing"},
+		{name: "literal between optionals", template: "/{a?}/x/{b?}", typ: regexpTypePath, errMsg: "must be trailing"},
+		{name: "not a whole segment", template: "/file-{a?}", typ: regexpTypePath, errMsg: "whole path segment"},
+		{name: "trailing slash after optional", template: "/archive/{year?}/", typ: regexpTypePath, errMsg: "must be trailing"},
+		{name: "empty optional name", template: "/{?}", typ: regexpTypePath, errMsg: "missing name"},
+		{name: "host", template: "{sub?}.example.com", typ: regexpTypeHost, errMsg: "only allowed in Path"},
+		{name: "prefix", template: "/api/{v?}", typ: regexpTypePrefix, errMsg: "only allowed in Path"},
+		{name: "query", template: "page={page?}", typ: regexpTypeQuery, errMsg: "only allowed in Path"},
+	}
+
+	for _, tt := range errTests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := newRouteRegexp(tt.template, tt.typ, routeRegexpOptions{})
+			assert.ErrorContains(t, err, tt.errMsg)
+		})
+	}
+}
+
 func TestRouteRegexpMatch(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -313,6 +388,17 @@ func TestRouteRegexpURL(t *testing.T) {
 		{name: "missing variable", template: "/users/{id}", vars: map[string]string{}, expectErr: true, errMsg: "missing route variable"},
 		{name: "variable does not match pattern", template: "/users/{id:[0-9]+}", vars: map[string]string{"id": "abc"}, expectErr: true, errMsg: "doesn't match"},
 		{name: "no variables", template: "/static/path", vars: map[string]string{}, expected: "/static/path"},
+		{name: "optional both absent", template: "/archive/{year?}/{month?}", vars: map[string]string{}, expected: "/archive"},
+		{name: "optional first present", template: "/archive/{year?}/{month?}", vars: map[string]string{"year": "2026"}, expected: "/archive/2026"},
+		{name: "optional both present", template: "/archive/{year?}/{month?}", vars: map[string]string{"year": "2026", "month": "10"}, expected: "/archive/2026/10"},
+		{name: "optional later without earlier", template: "/archive/{year?}/{month?}", vars: map[string]string{"month": "10"}, expectErr: true, errMsg: `"month" requires "year"`},
+		{name: "optional invalid value", template: "/archive/{year?:int}", vars: map[string]string{"year": "abc"}, expectErr: true, errMsg: "doesn't match"},
+		{name: "optional empty value", template: "/archive/{year?}", vars: map[string]string{"year": ""}, expectErr: true, errMsg: "doesn't match"},
+		{name: "required with optional absent", template: "/users/{id}/{tab?}", vars: map[string]string{"id": "42"}, expected: "/users/42"},
+		{name: "required missing with optional", template: "/users/{id}/{tab?}", vars: map[string]string{"tab": "x"}, expectErr: true, errMsg: "missing route variable"},
+		{name: "optional percent in prefix", template: "/100%/{x?}", vars: map[string]string{"x": "y"}, expected: "/100%/y"},
+		{name: "root optional absent", template: "/{page?}", vars: map[string]string{}, expected: "/"},
+		{name: "root optional present", template: "/{page?}", vars: map[string]string{"page": "about"}, expected: "/about"},
 	}
 
 	for _, tt := range tests {
@@ -434,9 +520,28 @@ func BenchmarkRouteRegexpMatch(b *testing.B) {
 	}
 }
 
+func BenchmarkRouteRegexpMatchOptional(b *testing.B) {
+	rr, _ := newRouteRegexp("/archive/{year?:int}/{month?:int}", regexpTypePath, routeRegexpOptions{})
+	req := httptest.NewRequest(http.MethodGet, "/archive/2026", nil)
+	match := &RouteMatch{}
+	b.ResetTimer()
+	for b.Loop() {
+		rr.Match(req, match)
+	}
+}
+
 func BenchmarkRouteRegexpURL(b *testing.B) {
 	rr, _ := newRouteRegexp("/users/{id:[0-9]+}/posts/{pid}", regexpTypePath, routeRegexpOptions{})
 	values := map[string]string{"id": "42", "pid": "123"}
+	b.ResetTimer()
+	for b.Loop() {
+		rr.url(values) //nolint:errcheck
+	}
+}
+
+func BenchmarkRouteRegexpURLOptional(b *testing.B) {
+	rr, _ := newRouteRegexp("/archive/{year?:int}/{month?:int}", regexpTypePath, routeRegexpOptions{})
+	values := map[string]string{"year": "2026"}
 	b.ResetTimer()
 	for b.Loop() {
 		rr.url(values) //nolint:errcheck
@@ -502,6 +607,9 @@ func FuzzNewRouteRegexp(f *testing.F) {
 	f.Add("page={page:[0-9]+}")
 	f.Add("/{}")
 	f.Add("/{a}/{b}/{c}")
+	f.Add("/archive/{year?}/{month?}")
+	f.Add("/{page?:int}")
+	f.Add("/{a?}/{b}")
 
 	f.Fuzz(func(_ *testing.T, tpl string) {
 		newRouteRegexp(tpl, regexpTypePath, routeRegexpOptions{}) //nolint:errcheck

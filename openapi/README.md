@@ -434,6 +434,15 @@ Path parameters from mux route macros are generated automatically with correct O
 spec.Route(r.HandleFunc("/users/{id:uuid}", getUser).Methods(http.MethodGet))
 ```
 
+OpenAPI path parameters are always required, so a route with optional parameters (`{name?}`) is documented as one path per combination, each with the same operation. A non-empty operationId gets the capitalized names of the present optional parameters appended to stay unique:
+
+```go
+r.HandleFunc("/archive/{year?:int}/{month?:int}", show).Methods(http.MethodGet).Name("archive")
+// /archive                 operationId: archive
+// /archive/{year}          operationId: archiveYear
+// /archive/{year}/{month}  operationId: archiveYearMonth
+```
+
 ### Query, header, and cookie parameters
 
 Add custom parameters at the operation level:

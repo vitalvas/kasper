@@ -206,6 +206,65 @@ func TestRouterGetStrictSlash(t *testing.T) {
 	})
 }
 
+func TestRouterOptionalVars(t *testing.T) {
+	newRouter := func(strict bool) *Router {
+		r := NewRouter()
+		r.StrictSlash(strict)
+		r.HandleFunc("/archive/{year?:int}/{month?:int}", func(w http.ResponseWriter, req *http.Request) {
+			vars := Vars(req)
+			_, hasYear := vars["year"]
+			fmt.Fprintf(w, "%s|%s|%t", vars["year"], vars["month"], hasYear)
+		})
+		return r
+	}
+
+	tests := []struct {
+		name   string
+		strict bool
+		path   string
+		code   int
+		body   string
+		loc    string
+	}{
+		{name: "no params", path: "/archive", code: http.StatusOK, body: "||false"},
+		{name: "year only", path: "/archive/2026", code: http.StatusOK, body: "2026||true"},
+		{name: "year and month", path: "/archive/2026/10", code: http.StatusOK, body: "2026|10|true"},
+		{name: "constraint fails", path: "/archive/abc", code: http.StatusNotFound},
+		{name: "trailing slash without strict", path: "/archive/", code: http.StatusNotFound},
+		{name: "trailing slash with strict redirects", strict: true, path: "/archive/2026/", code: http.StatusPermanentRedirect, loc: "/archive/2026"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			newRouter(tt.strict).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tt.path, nil))
+			assert.Equal(t, tt.code, rec.Code)
+			if tt.body != "" {
+				assert.Equal(t, tt.body, rec.Body.String())
+			}
+			assert.Equal(t, tt.loc, rec.Header().Get("Location"))
+		})
+	}
+
+	t.Run("invalid template sets route error", func(t *testing.T) {
+		route := NewRouter().HandleFunc("/{a?}/{b}", func(_ http.ResponseWriter, _ *http.Request) {})
+		assert.ErrorContains(t, route.GetError(), "must be trailing")
+	})
+
+	t.Run("subrouter path", func(t *testing.T) {
+		r := NewRouter()
+		r.PathPrefix("/api").Subrouter().HandleFunc("/items/{id?}", func(w http.ResponseWriter, req *http.Request) {
+			fmt.Fprint(w, Vars(req)["id"])
+		})
+		for path, body := range map[string]string{"/api/items": "", "/api/items/7": "7"} {
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			assert.Equal(t, http.StatusOK, rec.Code, path)
+			assert.Equal(t, body, rec.Body.String(), path)
+		}
+	})
+}
+
 func TestRouterGetSkipClean(t *testing.T) {
 	t.Run("returns false by default", func(t *testing.T) {
 		r := NewRouter()

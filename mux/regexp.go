@@ -47,6 +47,8 @@ type routeRegexp struct {
 	wildcardHostPort bool
 	// wildcard indicates a prefix match (no $ anchor).
 	wildcard bool
+	// optionals is the number of trailing optional variables in varsN.
+	optionals int
 	// queryKey is the query parameter key (only for query type).
 	queryKey string
 }
@@ -91,12 +93,13 @@ func newRouteRegexp(tpl string, typ regexpType, options routeRegexpOptions) (*ro
 	}
 
 	var (
-		pattern  strings.Builder
-		reverse  strings.Builder
-		varsN    []string
-		varsR    []varMatcher
-		end      int
-		wildcard bool
+		pattern   strings.Builder
+		reverse   strings.Builder
+		varsN     []string
+		varsR     []varMatcher
+		end       int
+		wildcard  bool
+		optionals int
 	)
 
 	pattern.WriteByte('^')
@@ -108,7 +111,7 @@ func newRouteRegexp(tpl string, typ regexpType, options routeRegexpOptions) (*ro
 
 		// Extract variable name and optional pattern.
 		parts := strings.SplitN(tpl[idxs[i]+1:end-1], ":", 2)
-		name := parts[0]
+		name, optional := strings.CutSuffix(parts[0], "?")
 		patt := defaultPattern
 		var compiledVarR varMatcher
 		if len(parts) == 2 {
@@ -119,10 +122,37 @@ func newRouteRegexp(tpl string, typ regexpType, options routeRegexpOptions) (*ro
 			return nil, fmt.Errorf("mux: missing name in %q from %q", tpl[idxs[i]:end], tpl)
 		}
 
-		// Build pattern and reverse template.
-		fmt.Fprintf(&pattern, "%s(%s)", regexp.QuoteMeta(raw), patt)
-		reverse.WriteString(strings.ReplaceAll(raw, "%", "%%"))
-		reverse.WriteString("%s")
+		if optional && typ != regexpTypePath {
+			return nil, fmt.Errorf("mux: optional variable %q is only allowed in Path templates, got %q", name, tpl)
+		}
+
+		if optionals > 0 && (!optional || raw != "/") {
+			return nil, fmt.Errorf("mux: optional variables must be trailing in %q", tpl)
+		}
+
+		// Build pattern and reverse template. An optional variable owns the
+		// slash before it, so "/archive/{year?}" also matches "/archive".
+		// At the template root the slash stays required, so "/{page?}"
+		// matches "/" rather than the empty path.
+		if optional {
+			prefix, ok := strings.CutSuffix(raw, "/")
+			if !ok {
+				return nil, fmt.Errorf("mux: optional variable %q must be a whole path segment in %q", name, tpl)
+			}
+			if i == 0 && prefix == "" {
+				fmt.Fprintf(&pattern, "/(?:(%s)", patt)
+			} else {
+				fmt.Fprintf(&pattern, "%s(?:/(%s)", regexp.QuoteMeta(prefix), patt)
+			}
+			// The reverse template covers only the required part; url()
+			// appends present optional segments itself.
+			reverse.WriteString(strings.ReplaceAll(prefix, "%", "%%"))
+			optionals++
+		} else {
+			fmt.Fprintf(&pattern, "%s(%s)", regexp.QuoteMeta(raw), patt)
+			reverse.WriteString(strings.ReplaceAll(raw, "%", "%%"))
+			reverse.WriteString("%s")
+		}
 
 		varsN = append(varsN, name)
 		if compiledVarR == nil {
@@ -137,6 +167,9 @@ func newRouteRegexp(tpl string, typ regexpType, options routeRegexpOptions) (*ro
 
 	// Write the remaining literal text after the last variable.
 	raw := tpl[end:]
+	if optionals > 0 && raw != "" {
+		return nil, fmt.Errorf("mux: optional variables must be trailing in %q", tpl)
+	}
 
 	// For strictSlash, strip the trailing slash from the pattern so it can
 	// be replaced with an optional [/]? group. The reverse template keeps
@@ -147,6 +180,7 @@ func newRouteRegexp(tpl string, typ regexpType, options routeRegexpOptions) (*ro
 	}
 
 	pattern.WriteString(regexp.QuoteMeta(rawForPattern))
+	pattern.WriteString(strings.Repeat(")?", optionals))
 	reverse.WriteString(strings.ReplaceAll(raw, "%", "%%"))
 
 	if typ == regexpTypePrefix {
@@ -205,6 +239,7 @@ func newRouteRegexp(tpl string, typ regexpType, options routeRegexpOptions) (*ro
 		needsVarValidation: needsValidation,
 		wildcardHostPort:   isWildcardHostPort,
 		wildcard:           wildcard,
+		optionals:          optionals,
 		queryKey:           queryKey,
 	}, nil
 }
@@ -260,11 +295,25 @@ func (r *routeRegexp) matchAndValidate(input string) bool {
 // For query-type regexps, variable values are percent-encoded per
 // RFC 3986 Section 3.4.
 func (r *routeRegexp) url(values map[string]string) (string, error) {
-	urlValues := make([]any, len(r.varsN))
+	required := len(r.varsN) - r.optionals
+	urlValues := make([]any, required)
+	var (
+		optionalPart strings.Builder
+		missing      string
+	)
 	for i, name := range r.varsN {
 		v, ok := values[name]
 		if !ok {
-			return "", fmt.Errorf("mux: missing route variable %q", name)
+			if i < required {
+				return "", fmt.Errorf("mux: missing route variable %q", name)
+			}
+			if missing == "" {
+				missing = name
+			}
+			continue
+		}
+		if missing != "" {
+			return "", fmt.Errorf("mux: route variable %q requires %q", name, missing)
 		}
 		if !r.varsR[i].MatchString(v) {
 			return "", fmt.Errorf("mux: variable %q doesn't match, expected %q", name, r.varsR[i].String())
@@ -272,9 +321,22 @@ func (r *routeRegexp) url(values map[string]string) (string, error) {
 		if r.matchQuery {
 			v = url.QueryEscape(v)
 		}
-		urlValues[i] = v
+		if i < required {
+			urlValues[i] = v
+		} else {
+			optionalPart.WriteByte('/')
+			optionalPart.WriteString(v)
+		}
 	}
-	return fmt.Sprintf(r.reverse, urlValues...), nil
+	if r.optionals == 0 {
+		return fmt.Sprintf(r.reverse, urlValues...), nil
+	}
+	result := fmt.Sprintf("%s%s", fmt.Sprintf(r.reverse, urlValues...), optionalPart.String())
+	// Only "/{page?}" has an empty required part.
+	if result == "" {
+		return "/", nil
+	}
+	return result, nil
 }
 
 // getURLVars extracts route variables from the given input string.
