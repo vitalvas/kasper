@@ -173,6 +173,12 @@ func TestParsePath(t *testing.T) {
 	}
 }
 
+func TestParsePathWithQuantifiersAndLiteralSuffix(t *testing.T) {
+	path, params := parsePath("/files/{code:[A-Z]{2,4}-[0-9]{3}}.json")
+	assert.Equal(t, "/files/{code}.json", path)
+	assert.Equal(t, []*Parameter{PathParam("code", "", StringSchema())}, params)
+}
+
 func TestExpandOptionalPath(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -180,6 +186,14 @@ func TestExpandOptionalPath(t *testing.T) {
 		expected []pathVariant
 	}{
 		{name: "no optional", input: "/users/{id:uuid}", expected: []pathVariant{{template: "/users/{id:uuid}"}}},
+		{
+			name:  "optional with regex quantifier",
+			input: "/archive/{year?:[0-9]{4}}",
+			expected: []pathVariant{
+				{template: "/archive"},
+				{template: "/archive/{year:[0-9]{4}}", idSuffix: "Year"},
+			},
+		},
 		{
 			name:  "two optional",
 			input: "/archive/{year?:int}/{month?}",
@@ -205,11 +219,39 @@ func TestExpandOptionalPath(t *testing.T) {
 				{template: "/{page}", idSuffix: "Page"},
 			},
 		},
+		{
+			name:  "non-ASCII optional name",
+			input: "/{étape?}",
+			expected: []pathVariant{
+				{template: "/"},
+				{template: "/{étape}", idSuffix: "Étape"},
+			},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, expandOptionalPath(tt.input))
+		})
+	}
+}
+
+func TestMalformedOptionalPaths(t *testing.T) {
+	for _, tpl := range []string{"/users/{id?}/{tab?", "/users/{id?}}"} {
+		t.Run(tpl, func(t *testing.T) {
+			// A complete variable before an unbalanced brace must not
+			// produce a partial expansion or a stray parameter.
+			assert.Equal(t, []pathVariant{{template: tpl}}, expandOptionalPath(tpl))
+			path, params := parsePath(tpl)
+			assert.Equal(t, tpl, path)
+			assert.Empty(t, params)
+
+			r := mux.NewRouter()
+			route := r.HandleFunc(tpl, dummyHandler).Methods(http.MethodGet)
+			require.Error(t, route.GetError())
+			spec := NewSpec(Info{Title: "Users", Version: "1.0.0"})
+			spec.Route(route).Response(http.StatusOK, nil)
+			assert.Empty(t, spec.Build(r).Paths)
 		})
 	}
 }
@@ -225,6 +267,9 @@ func FuzzExpandOptionalPath(f *testing.F) {
 	f.Add("/archive/{year?:int}/{month?}")
 	f.Add("/{page?}")
 	f.Add("/users/{id}")
+	f.Add(`/archives/{year:[0-9]{4}}/{month?:[0-9]{2}}`)
+	f.Add("/{unclosed?")
+	f.Add("/unopened}")
 	f.Fuzz(func(_ *testing.T, tpl string) {
 		expandOptionalPath(tpl)
 	})
@@ -272,6 +317,142 @@ func TestBuildOptionalPathParams(t *testing.T) {
 	assert.Equal(t, "showPage", doc.Paths["/pages"].Get.OperationID)
 	assert.Equal(t, "showPageSlug", doc.Paths["/pages/{slug}"].Get.OperationID)
 	assert.NotContains(t, doc.Paths, "/archive/{year?}/{month?}")
+}
+
+func TestBuildOptionalPathWithNamedOverride(t *testing.T) {
+	r := mux.NewRouter()
+	r.HandleFunc("/users/{id?}", dummyHandler).Methods(http.MethodGet).Name("getUser")
+	spec := NewSpec(Info{Title: "Users", Version: "1.0.0"})
+	id := PathParam("id", "User ID", StringSchema())
+	spec.Op("getUser").Parameter(id)
+
+	doc := spec.Build(r)
+	require.Contains(t, doc.Paths, "/users")
+	require.Contains(t, doc.Paths, "/users/{id}")
+	assert.Empty(t, doc.Paths["/users"].Get.Parameters)
+	assert.Equal(t, []*Parameter{PathParam("id", "User ID", StringSchema())}, doc.Paths["/users/{id}"].Get.Parameters)
+}
+
+func TestBuildOptionalPathParameterJSON(t *testing.T) {
+	r := mux.NewRouter()
+	route := r.HandleFunc("/{id?:int}/{filter?}", dummyHandler).Methods(http.MethodGet, http.MethodHead)
+	require.NoError(t, route.GetError())
+	spec := NewSpec(Info{Title: "Search", Version: "1.0.0"})
+	filter := &Parameter{
+		Name:    "filter",
+		In:      ParameterInPath,
+		Content: map[string]*MediaType{mux.ContentTypeApplicationJSON: {Schema: StringSchema()}},
+	}
+	spec.Route(route).Parameters(
+		PathParam("id", "External ID", StringSchema()),
+		filter,
+		CookieParam("id", "Session", StringSchema()),
+	).Response(http.StatusOK, nil)
+
+	data, err := spec.Build(r).JSON()
+	require.NoError(t, err)
+	doc, err := DocumentFromJSON(data)
+	require.NoError(t, err)
+	require.Len(t, doc.Paths, 3)
+	id := PathParam("id", "External ID", StringSchema())
+	cookie := CookieParam("id", "Session", StringSchema())
+	requiredFilter := *filter
+	requiredFilter.Required = true
+	for path, want := range map[string][]*Parameter{
+		"/":              {cookie},
+		"/{id}":          {id, cookie},
+		"/{id}/{filter}": {id, &requiredFilter, cookie},
+	} {
+		item := doc.Paths[path]
+		require.NotNil(t, item, path)
+		for _, op := range []*Operation{item.Get, item.Head} {
+			require.NotNil(t, op, path)
+			assert.Empty(t, op.OperationID, path)
+			assert.Equal(t, want, op.Parameters, path)
+		}
+	}
+	assert.Nil(t, filter.Schema)
+	assert.False(t, filter.Required)
+}
+
+func TestBuildOptionalPathWithExplicitID(t *testing.T) {
+	r := mux.NewRouter()
+	r.HandleFunc("/pages/{slug?}", dummyHandler).Methods(http.MethodGet, http.MethodHead).Name("page")
+	spec := NewSpec(Info{Title: "Pages", Version: "1.0.0"})
+	spec.Op("page").OperationID("showPage").Response(http.StatusOK, nil)
+
+	doc := spec.Build(r)
+	assert.Equal(t, "showPageGet", doc.Paths["/pages"].Get.OperationID)
+	assert.Equal(t, "showPageHead", doc.Paths["/pages"].Head.OperationID)
+	assert.Equal(t, "showPageGetSlug", doc.Paths["/pages/{slug}"].Get.OperationID)
+	assert.Equal(t, "showPageHeadSlug", doc.Paths["/pages/{slug}"].Head.OperationID)
+}
+
+func TestBuildOptionalPathWithGroupParameters(t *testing.T) {
+	r := mux.NewRouter()
+	route := r.HandleFunc("/archive/{year?:int}/{month?:int}", dummyHandler).Methods(http.MethodGet)
+	spec := NewSpec(Info{Title: "Archive", Version: "1.0.0"})
+	group := spec.Group().Parameter(PathParam("year", "Default year", IntegerSchema()))
+	year := PathParam("year", "Calendar year", IntegerSchema())
+	month := &Parameter{Name: "month", In: ParameterInPath, Description: "Calendar month"}
+	group.Route(route).Parameters(year, month).Response(http.StatusOK, nil)
+
+	doc := spec.Build(r)
+	assert.Empty(t, doc.Paths["/archive"].Get.Parameters)
+	partial := doc.Paths["/archive/{year}"].Get.Parameters
+	assert.Equal(t, []*Parameter{year}, partial)
+	full := doc.Paths["/archive/{year}/{month}"].Get.Parameters
+	assert.Equal(t, []*Parameter{year, PathParam("month", "Calendar month", IntegerSchema())}, full)
+	assert.Nil(t, month.Schema)
+	assert.False(t, month.Required)
+}
+
+func TestBuildOptionalPathWithRegex(t *testing.T) {
+	r := mux.NewRouter()
+	route := r.HandleFunc(`/archives/{year:[0-9]{4}}/{month?:[0-9]{2}}/{day?:int}`, dummyHandler).
+		Methods(http.MethodGet).Name("archive")
+	require.NoError(t, route.GetError())
+
+	spec := NewSpec(Info{Title: "Archive", Version: "1.0.0"})
+	spec.Route(route).Response(http.StatusOK, nil)
+	doc := spec.Build(r)
+
+	require.Len(t, doc.Paths, 3)
+	for _, path := range []string{"/archives/{year}", "/archives/{year}/{month}", "/archives/{year}/{month}/{day}"} {
+		require.Contains(t, doc.Paths, path)
+	}
+	full := doc.Paths["/archives/{year}/{month}/{day}"].Get
+	assert.Equal(t, "archiveMonthDay", full.OperationID)
+	require.Len(t, full.Parameters, 3)
+	assert.Equal(t, "year", full.Parameters[0].Name)
+	assert.Equal(t, "month", full.Parameters[1].Name)
+	assert.Equal(t, "day", full.Parameters[2].Name)
+	assert.Equal(t, SchemaTypeInteger, full.Parameters[2].Schema.Type)
+}
+
+func TestBuildOptionalPathWithCustomParameters(t *testing.T) {
+	r := mux.NewRouter()
+	route := r.HandleFunc("/archives/{year:int}/{month?:int}", dummyHandler).
+		Methods(http.MethodGet).Headers("X-Archive", "public")
+	monthSchema := IntegerSchema()
+	month := &Parameter{Name: "month", In: ParameterInPath, Schema: monthSchema, Description: "Calendar month"}
+	query := QueryParam("month", "Filter by month", IntegerSchema())
+	spec := NewSpec(Info{Title: "Archive", Version: "1.0.0"})
+	spec.Route(route).Parameters(month, query).Response(http.StatusOK, nil)
+
+	doc := spec.Build(r)
+	short := doc.Paths["/archives/{year}"].Get
+	full := doc.Paths["/archives/{year}/{month}"].Get
+	header := HeaderParam("X-Archive", "", StringSchema())
+	header.Required = true
+	header.Schema.Enum = []any{"public"}
+	year := PathParam("year", "", IntegerSchema())
+	requiredMonth := *month
+	requiredMonth.Required = true
+	assert.Equal(t, []*Parameter{year, header, query}, short.Parameters)
+	assert.Equal(t, []*Parameter{year, header, &requiredMonth, query}, full.Parameters)
+	assert.False(t, month.Required)
+	assert.Equal(t, doc.Paths, spec.Build(r).Paths)
 }
 
 func TestBuildVariantB(t *testing.T) {
@@ -1413,6 +1594,17 @@ func TestAssignOperation(t *testing.T) {
 }
 
 func TestMultiMethodOperationID(t *testing.T) {
+	t.Run("explicit ID on a fixed path gets method suffixes", func(t *testing.T) {
+		r := mux.NewRouter()
+		spec := NewSpec(Info{Title: "Test", Version: "1.0.0"})
+		spec.Route(r.HandleFunc("/items", dummyHandler).Methods(http.MethodGet, http.MethodHead)).
+			OperationID("items")
+
+		item := spec.Build(r).Paths["/items"]
+		assert.Equal(t, "itemsGet", item.Get.OperationID)
+		assert.Equal(t, "itemsHead", item.Head.OperationID)
+	})
+
 	t.Run("multi-method route gets unique operation IDs", func(t *testing.T) {
 		r := mux.NewRouter()
 		spec := NewSpec(Info{Title: "Test", Version: "1.0.0"})

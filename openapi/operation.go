@@ -2,6 +2,7 @@ package openapi
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -379,6 +380,41 @@ func paramKey(p *Parameter) [2]string {
 		name = http.CanonicalHeaderKey(name)
 	}
 	return [2]string{name, p.In}
+}
+
+// forPathVariant selects custom parameters before merging them with the
+// concrete path. The same builder is reused for every variant and Build call.
+func (b *OperationBuilder) forPathVariant(pathParams []*Parameter) *OperationBuilder {
+	if len(b.meta.parameters) == 0 {
+		return b
+	}
+
+	schemas := make(map[string]*Schema, len(pathParams))
+	for _, param := range pathParams {
+		schemas[param.Name] = param.Schema
+	}
+
+	// Group defaults precede operation overrides, so the last definition wins.
+	meta := *b.meta
+	meta.parameters = make([]*Parameter, 0, len(b.meta.parameters))
+	for _, param := range slices.Backward(b.meta.parameters) {
+		if param.In == ParameterInPath {
+			schema, present := schemas[param.Name]
+			if !present {
+				continue
+			}
+			delete(schemas, param.Name)
+			clone := *param
+			clone.Required = true
+			if clone.Schema == nil && len(clone.Content) == 0 {
+				clone.Schema = schema
+			}
+			param = &clone
+		}
+		meta.parameters = append(meta.parameters, param)
+	}
+	slices.Reverse(meta.parameters)
+	return &OperationBuilder{meta: &meta}
 }
 
 // mergeParameters combines auto-generated path parameters with custom

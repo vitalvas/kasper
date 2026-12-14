@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"go.vitalvas.com/kasper/mux"
 )
@@ -26,9 +26,6 @@ var macroTypeMap = map[string][2]string{
 	"hex":      {"string", ""},
 	"domain":   {"string", "hostname"},
 }
-
-// pathVarRegexp matches route variables in the form {name} or {name:macro}.
-var pathVarRegexp = regexp.MustCompile(`\{([^}]+)\}`)
 
 // Spec collects OpenAPI metadata for routes and builds a complete Document.
 //
@@ -596,9 +593,14 @@ func (s *Spec) Build(r *mux.Router) *Document {
 		// Collect route-level schemes for auto-generating operation servers.
 		schemes, _ := route.GetSchemes()
 
-		for _, variant := range expandOptionalPath(pathTpl) {
+		variants := expandOptionalPath(pathTpl)
+		for _, variant := range variants {
 			// Parse path variables and convert to OpenAPI path.
 			openAPIPath, pathParams := parsePath(variant.template)
+			variantBuilder := builder
+			if len(variants) > 1 {
+				variantBuilder = builder.forPathVariant(pathParams)
+			}
 			pathParams = append(pathParams, headerParams...)
 
 			// Get or create PathItem.
@@ -614,15 +616,13 @@ func (s *Spec) Build(r *mux.Router) *Document {
 			// own suffix for the same reason, also to explicit operationIds.
 			//
 			// See: https://spec.openapis.org/oas/v3.1.0#operation-object (operationId)
-			baseID := route.GetName()
 			for _, method := range methods {
-				opID := baseID
-				if len(methods) > 1 && opID != "" {
-					opID = fmt.Sprintf("%s%s%s", opID, strings.ToUpper(method[:1]), strings.ToLower(method[1:]))
-				}
-				op := builder.buildOperation(gen, opID, pathParams)
+				op := variantBuilder.buildOperation(gen, route.GetName(), pathParams)
 				if op.OperationID != "" {
-					op.OperationID = fmt.Sprintf("%s%s", op.OperationID, variant.idSuffix)
+					if len(methods) > 1 && method != "" {
+						op.OperationID += method[:1] + strings.ToLower(method[1:])
+					}
+					op.OperationID += variant.idSuffix
 				}
 
 				// Auto-populate operation servers from route scheme constraints
@@ -848,11 +848,6 @@ func assignOperation(pathItem *PathItem, method string, op *Operation) {
 	}
 }
 
-// parsePath extracts variables from a mux path template, converts it to
-// OpenAPI format, and generates parameter objects.
-//
-// See: https://spec.openapis.org/oas/v3.1.0#paths-object
-// See: https://spec.openapis.org/oas/v3.1.0#parameter-object
 // pathVariant is one concrete route template produced from a template with
 // optional variables, plus the operationId suffix that keeps it unique.
 type pathVariant struct {
@@ -860,53 +855,90 @@ type pathVariant struct {
 	idSuffix string
 }
 
+// pathVariableSpans finds complete variables, including any braces inside
+// their regex constraints, such as the quantifier in {id:[0-9]{4}}.
+func pathVariableSpans(tpl string) [][2]int {
+	var spans [][2]int
+	var start, depth int
+	for i := range len(tpl) {
+		switch tpl[i] {
+		case '{':
+			if depth == 0 {
+				start = i
+			}
+			depth++
+		case '}':
+			depth--
+			if depth < 0 {
+				return nil
+			}
+			if depth == 0 {
+				spans = append(spans, [2]int{start, i + 1})
+			}
+		}
+	}
+	if depth != 0 {
+		return nil
+	}
+	return spans
+}
+
 // expandOptionalPath turns trailing optional variables ({name?}) into one
 // template per combination, because OpenAPI path parameters are always
 // required. mux guarantees optional variables are trailing whole segments.
 func expandOptionalPath(tpl string) []pathVariant {
-	locs := pathVarRegexp.FindAllStringSubmatchIndex(tpl, -1)
-	first := -1
-	for i, loc := range locs {
-		name, _, _ := strings.Cut(tpl[loc[2]:loc[3]], ":")
-		if strings.HasSuffix(name, "?") {
-			first = i
-			break
-		}
-	}
-	if first < 0 {
-		return []pathVariant{{template: tpl}}
-	}
-
-	current := strings.TrimSuffix(tpl[:locs[first][0]], "/")
-	root := current
-	if root == "" {
-		root = "/"
-	}
-	variants := []pathVariant{{template: root}}
+	var variants []pathVariant
+	var current string
 	var suffix strings.Builder
-	for _, loc := range locs[first:] {
-		name, pattern, hasPattern := strings.Cut(tpl[loc[2]:loc[3]], ":")
-		name = strings.TrimSuffix(name, "?")
+	for _, span := range pathVariableSpans(tpl) {
+		start, end := span[0], span[1]
+		name, pattern, hasPattern := strings.Cut(tpl[start+1:end-1], ":")
+		name, optional := strings.CutSuffix(name, "?")
+		if !optional {
+			continue
+		}
+		if len(variants) == 0 {
+			current = strings.TrimSuffix(tpl[:start], "/")
+			root := current
+			if root == "" {
+				root = "/"
+			}
+			variants = append(variants, pathVariant{template: root})
+		}
 		if hasPattern {
 			current = fmt.Sprintf("%s/{%s:%s}", current, name, pattern)
 		} else {
 			current = fmt.Sprintf("%s/{%s}", current, name)
 		}
 		if name != "" {
-			suffix.WriteString(strings.ToUpper(name[:1]))
-			suffix.WriteString(name[1:])
+			_, size := utf8.DecodeRuneInString(name)
+			suffix.WriteString(strings.ToUpper(name[:size]))
+			suffix.WriteString(name[size:])
 		}
 		variants = append(variants, pathVariant{template: current, idSuffix: suffix.String()})
+	}
+	if len(variants) == 0 {
+		return []pathVariant{{template: tpl}}
 	}
 	return variants
 }
 
+// parsePath extracts variables from a mux path template, converts it to
+// OpenAPI format, and generates parameter objects.
+//
+// See: https://spec.openapis.org/oas/v3.1.0#paths-object
+// See: https://spec.openapis.org/oas/v3.1.0#parameter-object
 func parsePath(tpl string) (string, []*Parameter) {
-	var params []*Parameter
-
-	openAPIPath := pathVarRegexp.ReplaceAllStringFunc(tpl, func(match string) string {
-		inner := match[1 : len(match)-1]
-		varName, macroName, _ := strings.Cut(inner, ":")
+	spans := pathVariableSpans(tpl)
+	if len(spans) == 0 {
+		return tpl, nil
+	}
+	params := make([]*Parameter, 0, len(spans))
+	var openAPIPath strings.Builder
+	var lastEnd int
+	for _, span := range spans {
+		start, end := span[0], span[1]
+		varName, macroName, _ := strings.Cut(tpl[start+1:end-1], ":")
 
 		param := &Parameter{
 			Name:     varName,
@@ -925,8 +957,11 @@ func parsePath(tpl string) (string, []*Parameter) {
 		}
 
 		params = append(params, param)
-		return fmt.Sprintf("{%s}", varName)
-	})
-
-	return openAPIPath, params
+		openAPIPath.WriteString(tpl[lastEnd : start+1])
+		openAPIPath.WriteString(varName)
+		openAPIPath.WriteByte('}')
+		lastEnd = end
+	}
+	openAPIPath.WriteString(tpl[lastEnd:])
+	return openAPIPath.String(), params
 }
