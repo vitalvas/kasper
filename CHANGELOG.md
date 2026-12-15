@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/vitalvas/kasper/compare/v1.2.0...v1.2.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **openapi:** generate valid operations for optional path variants ([71b8ab4](https://github.com/vitalvas/kasper/commit/71b8ab4aa9d0303bcf7db9a96c92e05fbdaedb72))
+
 ## [1.2.0](https://github.com/vitalvas/kasper/compare/v1.1.0...v1.2.0) (2026-12-12)
 
 
