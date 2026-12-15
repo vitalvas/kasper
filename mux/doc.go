@@ -68,6 +68,7 @@
 //
 //	uuid     - RFC 4122 UUID (e.g. 550e8400-e29b-41d4-a716-446655440000)
 //	int      - unsigned integer (e.g. 42)
+//	int64    - signed integer within the int64 range (e.g. -1001234567890)
 //	float    - decimal number (e.g. 3.14, 42, .5)
 //	slug     - URL-safe slug (e.g. my-post-title)
 //	alpha    - alphabetic characters (e.g. hello)

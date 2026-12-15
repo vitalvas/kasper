@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,6 +22,7 @@ func TestExpandMacro(t *testing.T) {
 	}{
 		{name: "uuid", input: "uuid", expected: `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`, expectCompiled: true},
 		{name: "int", input: "int", expected: `[0-9]+`, expectCompiled: true},
+		{name: "int64", input: "int64", expected: `-?[0-9]+`, expectCompiled: true},
 		{name: "float", input: "float", expected: `[0-9]*\.?[0-9]+`, expectCompiled: true},
 		{name: "slug", input: "slug", expected: `[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*`, expectCompiled: true},
 		{name: "alpha", input: "alpha", expected: `[a-zA-Z]+`, expectCompiled: true},
@@ -72,6 +74,70 @@ func TestLengthMatcher(t *testing.T) {
 	})
 }
 
+func TestInt64Matcher(t *testing.T) {
+	_, m := expandMacro("int64")
+	require.NotNil(t, m)
+
+	for input, expected := range map[string]bool{
+		"0":                    true,
+		"-0":                   true,
+		"007":                  true,
+		"-1001234567890":       true,
+		"9223372036854775807":  true,
+		"9223372036854775808":  false,
+		"-9223372036854775809": false,
+		"+1":                   false,
+		"":                     false,
+		"1.5":                  false,
+	} {
+		assert.Equal(t, expected, m.MatchString(input), input)
+	}
+	assert.Equal(t, `^-?[0-9]+$`, m.String())
+
+	t.Run("VarStruct decodes into int64", func(t *testing.T) {
+		type groupVars struct {
+			ID int64 `mux:"id"`
+		}
+		var got groupVars
+		router := NewRouter()
+		router.HandleFunc("/groups/{id:int64}", func(_ http.ResponseWriter, r *http.Request) {
+			require.NoError(t, VarStruct(r, &got))
+		})
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/groups/-1001234567890", nil))
+		assert.Equal(t, int64(-1001234567890), got.ID)
+	})
+
+	t.Run("URL building checks range", func(t *testing.T) {
+		route := NewRouter().HandleFunc("/groups/{id:int64}", func(http.ResponseWriter, *http.Request) {})
+		u, err := route.URLPath("id", "-42")
+		require.NoError(t, err)
+		assert.Equal(t, "/groups/-42", u.Path)
+		_, err = route.URLPath("id", "9223372036854775808")
+		assert.ErrorContains(t, err, "doesn't match")
+	})
+}
+
+func FuzzInt64Matcher(f *testing.F) {
+	_, m := expandMacro("int64")
+	f.Add("-9223372036854775808")
+	f.Add("9223372036854775808")
+	f.Add("+1")
+	f.Fuzz(func(t *testing.T, s string) {
+		_, err := strconv.ParseInt(s, 10, 64)
+		if m.MatchString(s) && err != nil {
+			t.Fatalf("matched %q but ParseInt fails: %v", s, err)
+		}
+	})
+}
+
+func BenchmarkInt64Matcher(b *testing.B) {
+	_, m := expandMacro("int64")
+	b.ReportAllocs()
+	for b.Loop() {
+		m.MatchString("-1001234567890")
+	}
+}
+
 func TestRouteMacroPatterns(t *testing.T) {
 	dummyHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -87,6 +153,18 @@ func TestRouteMacroPatterns(t *testing.T) {
 		{name: "uuid rejects invalid", path: "/users/{id:uuid}", requestPath: "/users/not-a-uuid", shouldMatch: false},
 		{name: "int matches digits", path: "/pages/{page:int}", requestPath: "/pages/42", shouldMatch: true},
 		{name: "int rejects non-digits", path: "/pages/{page:int}", requestPath: "/pages/abc", shouldMatch: false},
+		{name: "int still rejects negative", path: "/pages/{page:int}", requestPath: "/pages/-1", shouldMatch: false},
+		{name: "int64 matches positive", path: "/groups/{id:int64}", requestPath: "/groups/42", shouldMatch: true},
+		{name: "int64 matches negative", path: "/groups/{id:int64}", requestPath: "/groups/-1001234567890", shouldMatch: true},
+		{name: "int64 matches max", path: "/groups/{id:int64}", requestPath: "/groups/9223372036854775807", shouldMatch: true},
+		{name: "int64 matches min", path: "/groups/{id:int64}", requestPath: "/groups/-9223372036854775808", shouldMatch: true},
+		{name: "int64 rejects above max", path: "/groups/{id:int64}", requestPath: "/groups/9223372036854775808", shouldMatch: false},
+		{name: "int64 rejects below min", path: "/groups/{id:int64}", requestPath: "/groups/-9223372036854775809", shouldMatch: false},
+		{name: "int64 rejects plus sign", path: "/groups/{id:int64}", requestPath: "/groups/+42", shouldMatch: false},
+		{name: "int64 rejects bare minus", path: "/groups/{id:int64}", requestPath: "/groups/-", shouldMatch: false},
+		{name: "int64 rejects non-digits", path: "/groups/{id:int64}", requestPath: "/groups/12a", shouldMatch: false},
+		{name: "int64 optional absent", path: "/groups/{id?:int64}", requestPath: "/groups", shouldMatch: true},
+		{name: "int64 optional negative", path: "/groups/{id?:int64}", requestPath: "/groups/-5", shouldMatch: true},
 		{name: "float matches decimal", path: "/values/{val:float}", requestPath: "/values/3.14", shouldMatch: true},
 		{name: "float matches integer", path: "/values/{val:float}", requestPath: "/values/42", shouldMatch: true},
 		{name: "slug matches valid slug", path: "/posts/{s:slug}", requestPath: "/posts/my-post-title", shouldMatch: true},

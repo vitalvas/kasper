@@ -3,6 +3,7 @@ package mux
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 )
 
 // varMatcher validates a single route variable value.
@@ -26,6 +27,24 @@ func (m *lengthMatcher) String() string {
 	return m.re.String()
 }
 
+// int64Matcher wraps a regexp with a check that the value fits in an int64,
+// so a matched variable always parses with strconv.ParseInt.
+type int64Matcher struct {
+	re *regexp.Regexp
+}
+
+func (m *int64Matcher) MatchString(s string) bool {
+	if !m.re.MatchString(s) {
+		return false
+	}
+	_, err := strconv.ParseInt(s, 10, 64)
+	return err == nil
+}
+
+func (m *int64Matcher) String() string {
+	return m.re.String()
+}
+
 // macro holds a pattern string and its pre-compiled validation matcher.
 type macro struct {
 	pattern string
@@ -38,6 +57,7 @@ var patternMacros = func() map[string]macro {
 	raw := map[string]string{
 		"uuid":     `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
 		"int":      `[0-9]+`,
+		"int64":    `-?[0-9]+`,
 		"float":    `[0-9]*\.?[0-9]+`,
 		"slug":     `[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*`,
 		"alpha":    `[a-zA-Z]+`,
@@ -63,6 +83,8 @@ var patternMacros = func() map[string]macro {
 				re:     re,
 				maxLen: maxLen,
 			}
+		} else if name == "int64" {
+			matcher = &int64Matcher{re: re}
 		} else {
 			matcher = re
 		}

@@ -157,6 +157,7 @@ r.HandleFunc("/sites/{d:domain}", handler)
 |-------|-------------|---------------|
 | `uuid` | RFC 4122 UUID | `550e8400-e29b-41d4-a716-446655440000` |
 | `int` | Unsigned integer | `42` |
+| `int64` | Signed integer within the int64 range | `-1001234567890` |
 | `float` | Decimal number | `3.14`, `42`, `.5` |
 | `slug` | URL-safe slug | `my-post-title` |
 | `alpha` | Alphabetic characters | `hello` |

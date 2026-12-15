@@ -100,6 +100,19 @@ func TestParsePath(t *testing.T) {
 			},
 		},
 		{
+			name:         "int64 macro",
+			input:        "/groups/{id:int64}",
+			expectedPath: "/groups/{id}",
+			paramCount:   1,
+			params: []struct {
+				name       string
+				schemaType SchemaType
+				format     string
+			}{
+				{"id", SchemaTypeInteger, "int64"},
+			},
+		},
+		{
 			name:         "date macro",
 			input:        "/events/{d:date}",
 			expectedPath: "/events/{d}",

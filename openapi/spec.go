@@ -18,6 +18,7 @@ import (
 var macroTypeMap = map[string][2]string{
 	"uuid":     {"string", "uuid"},
 	"int":      {"integer", ""},
+	"int64":    {"integer", "int64"},
 	"float":    {"number", ""},
 	"slug":     {"string", ""},
 	"alpha":    {"string", ""},

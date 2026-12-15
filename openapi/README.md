@@ -849,6 +849,7 @@ Schema name mapping:
 |-------|-------------|--------|
 | `uuid` | string | uuid |
 | `int` | integer | - |
+| `int64` | integer | int64 |
 | `float` | number | - |
 | `date` | string | date |
 | `domain` | string | hostname |

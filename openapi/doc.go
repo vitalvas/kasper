@@ -437,6 +437,7 @@
 //
 //	{id:uuid}   -> type: string, format: uuid
 //	{page:int}  -> type: integer
+//	{id:int64}  -> type: integer, format: int64
 //	{v:float}   -> type: number
 //	{d:date}    -> type: string, format: date
 //	{h:domain}  -> type: string, format: hostname
