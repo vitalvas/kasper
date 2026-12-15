@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/vitalvas/kasper/compare/v1.2.1...v1.2.2) (2026-12-15)
+
+
+### Bug Fixes
+
+* **mux:** add signed int64 route macro documented as int64 ([a7377fe](https://github.com/vitalvas/kasper/commit/a7377fefb9f98dc0130162aba3848c945210e345))
+
 ## [1.2.1](https://github.com/vitalvas/kasper/compare/v1.2.0...v1.2.1) (2026-12-14)
 
 
